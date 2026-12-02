@@ -22,11 +22,21 @@ export async function POST(request: NextRequest) {
     }
 
     const supabase = await createSupabaseServerClient();
-    await supabase.auth.resetPasswordForEmail(parsed.data.email.toLowerCase(), {
-      redirectTo: `${publicEnv.appUrl}/reset-password`,
-    });
+    const { error } = await supabase.auth.resetPasswordForEmail(
+      parsed.data.email.toLowerCase(),
+      {
+        redirectTo: `${publicEnv.appUrl}/reset-password`,
+      }
+    );
 
-    // Always return generic success to avoid email enumeration
+    if (error && error.status === 429) {
+      return NextResponse.json(
+        { error: 'Email reset limit reached temporarily. Please wait a minute and try again.' },
+        { status: 429 }
+      );
+    }
+
+    // Return generic success otherwise to prevent email enumeration
     return NextResponse.json({
       ok: true,
       message: 'If an account matches that email, a password reset link has been sent.',

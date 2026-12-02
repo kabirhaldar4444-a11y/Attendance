@@ -62,6 +62,13 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unable to create account.' }, { status: 400 });
     }
 
+    if (Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      return NextResponse.json(
+        { error: 'An account with this email already exists. Please sign in or reset your password.' },
+        { status: 409 }
+      );
+    }
+
     // If Supabase email confirmation is enabled and no immediate session exists
     if (!data.session) {
       return NextResponse.json({

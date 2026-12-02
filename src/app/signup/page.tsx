@@ -1,14 +1,15 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Mail, Lock, User, Phone, CheckCircle2 } from 'lucide-react';
+import { Mail, Lock, User, Phone, CheckCircle2, Eye, EyeOff, ArrowRight } from 'lucide-react';
 import { signupSchema } from '@/lib/validation';
 import { useToast } from '@/components/ui/ToastProvider';
-import { ThemeToggleButton } from '@/components/ui/ThemeToggleButton';
+import { Auth3DStage } from '@/components/auth/Auth3DStage';
+import type { CharacterMood } from '@/components/auth/Interactive3DCharacter';
 import type { z } from 'zod';
 
 type SignupValues = z.infer<typeof signupSchema>;
@@ -18,123 +19,302 @@ export default function SignupPage() {
   const { toast } = useToast();
   const [confirmMessage, setConfirmMessage] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
+  const [focusedField, setFocusedField] = useState<'field' | 'password' | null>(null);
+  const [authOutcome, setAuthOutcome] = useState<'success' | 'error' | null>(null);
 
   const {
     register,
+    watch,
     handleSubmit,
     formState: { errors, isSubmitting },
   } = useForm<SignupValues>({
     resolver: zodResolver(signupSchema),
+    defaultValues: { fullName: '', email: '', phone: '', password: '' },
   });
+
+  const emailValue = watch('email') || watch('fullName') || '';
+  const lookProgress = Math.min(1, emailValue.length / 24);
+
+  const actionState: CharacterMood = useMemo(() => {
+    if (isSubmitting) return 'loading';
+    if (authOutcome === 'success' || confirmMessage) return 'success';
+    if (authOutcome === 'error') return 'error';
+    if (focusedField === 'password') return 'typing_password';
+    if (focusedField === 'field') return 'typing_email';
+    return 'idle';
+  }, [isSubmitting, authOutcome, confirmMessage, focusedField]);
 
   const onSubmit = async (values: SignupValues) => {
     setServerError(null);
-    const res = await fetch('/api/auth/signup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(values),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setServerError(data.error || 'Could not create account.');
-      toast({ title: 'Signup failed', description: data.error, type: 'error' });
-      return;
-    }
+    setAuthOutcome(null);
 
-    if (data.requiresEmailConfirm) {
-      setConfirmMessage(data.message);
-      toast({ title: 'Account created', description: 'Verify your email to continue.', type: 'success' });
-      return;
-    }
+    try {
+      const res = await fetch('/api/auth/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(values),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthOutcome('error');
+        setServerError(data.error || 'Could not create account.');
+        toast({ title: 'Signup failed', description: data.error, type: 'error' });
+        return;
+      }
 
-    toast({ title: 'Welcome to PulseAttend', description: 'Your account is awaiting department assignment.', type: 'success' });
-    router.push(data.redirectTo || '/welcome');
-    router.refresh();
+      setAuthOutcome('success');
+      if (data.requiresEmailConfirm) {
+        setConfirmMessage(data.message);
+        toast({ title: 'Account created', description: 'Verify your email to continue.', type: 'success' });
+        return;
+      }
+
+      toast({ title: 'Welcome to PulseAttend', description: 'Redirecting to onboarding...', type: 'success' });
+      await new Promise((resolve) => setTimeout(resolve, 550));
+      router.push(data.redirectTo || '/welcome');
+      router.refresh();
+    } catch {
+      setAuthOutcome('error');
+      setServerError('Network error. Please try again.');
+    }
   };
 
+  const fullNameReg = register('fullName');
+  const emailReg = register('email');
+  const phoneReg = register('phone');
+  const passwordReg = register('password');
+
   return (
-    <div className="liquid-stage liquid-stage-center">
-      <div className="glass-card" style={{ width: '100%', maxWidth: 460, padding: '2rem', position: 'relative', zIndex: 1 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', gap: '0.5rem' }}>
-          <Link href="/login" style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
-            ← Back to Sign In
+    <Auth3DStage
+      title="Create Account"
+      actionState={actionState}
+      lookProgress={lookProgress}
+      showPassword={showPassword}
+    >
+      {confirmMessage ? (
+        <div
+          style={{
+            padding: '1.15rem',
+            borderRadius: 14,
+            background: 'var(--success-bg)',
+            border: '1px solid rgba(16,185,129,0.35)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700, color: 'var(--success)' }}>
+            <CheckCircle2 size={18} /> Registration Complete
+          </div>
+          <p style={{ fontSize: '0.86rem', margin: '0.55rem 0 1rem', color: 'var(--text-primary)' }}>
+            {confirmMessage}
+          </p>
+          <Link href="/login" className="btn btn-primary btn-sm">
+            Go to Sign In
           </Link>
-          <ThemeToggleButton compact />
         </div>
-
-        <h1 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 800 }}>Create Your Account</h1>
-        <p style={{ margin: '0.4rem 0 1.35rem', fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
-          After signup, you will see the Welcome portal until an Admin or Super Admin assigns your department & shift.
-        </p>
-
-        {confirmMessage ? (
-          <div style={{ padding: '1.25rem', borderRadius: 12, background: 'var(--success-bg)', border: '1px solid rgba(16,185,129,0.35)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700, color: 'var(--success)' }}>
-              <CheckCircle2 size={18} /> Registration Complete
+      ) : (
+        <form
+          onSubmit={handleSubmit(onSubmit, () => setAuthOutcome('error'))}
+          style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}
+        >
+          {serverError && (
+            <div
+              style={{
+                padding: '0.7rem 0.9rem',
+                borderRadius: 12,
+                background: 'var(--danger-bg)',
+                color: 'var(--danger)',
+                fontSize: '0.83rem',
+                fontWeight: 600,
+              }}
+            >
+              {serverError}
             </div>
-            <p style={{ fontSize: '0.88rem', margin: '0.5rem 0 1rem' }}>{confirmMessage}</p>
-            <Link href="/login" className="btn btn-primary btn-sm">
-              Go to Sign In
+          )}
+
+          <div className="form-group">
+            <div style={{ position: 'relative' }}>
+              <User
+                size={16}
+                style={{
+                  position: 'absolute',
+                  left: 14,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  color: 'var(--text-muted)',
+                  pointerEvents: 'none',
+                }}
+              />
+              <input
+                id="fullName"
+                aria-label="Full Name"
+                className="form-input form-input-pill"
+                style={{ paddingLeft: 40 }}
+                placeholder="Full Name"
+                {...fullNameReg}
+                onFocus={() => setFocusedField('field')}
+                onBlur={(e) => {
+                  fullNameReg.onBlur(e);
+                  setFocusedField((prev) => (prev === 'field' ? null : prev));
+                }}
+                onChange={(e) => {
+                  if (authOutcome) setAuthOutcome(null);
+                  if (serverError) setServerError(null);
+                  fullNameReg.onChange(e);
+                }}
+              />
+            </div>
+            {errors.fullName && <span className="form-error">{errors.fullName.message}</span>}
+          </div>
+
+          <div className="form-group">
+            <div style={{ position: 'relative' }}>
+              <Mail
+                size={16}
+                style={{
+                  position: 'absolute',
+                  left: 14,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  color: 'var(--text-muted)',
+                  pointerEvents: 'none',
+                }}
+              />
+              <input
+                id="email"
+                type="email"
+                aria-label="Email Address"
+                className="form-input form-input-pill"
+                style={{ paddingLeft: 40 }}
+                placeholder="Work Email"
+                {...emailReg}
+                onFocus={() => setFocusedField('field')}
+                onBlur={(e) => {
+                  emailReg.onBlur(e);
+                  setFocusedField((prev) => (prev === 'field' ? null : prev));
+                }}
+                onChange={(e) => {
+                  if (authOutcome) setAuthOutcome(null);
+                  if (serverError) setServerError(null);
+                  emailReg.onChange(e);
+                }}
+              />
+            </div>
+            {errors.email && <span className="form-error">{errors.email.message}</span>}
+          </div>
+
+          <div className="form-group">
+            <div style={{ position: 'relative' }}>
+              <Phone
+                size={16}
+                style={{
+                  position: 'absolute',
+                  left: 14,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  color: 'var(--text-muted)',
+                  pointerEvents: 'none',
+                }}
+              />
+              <input
+                id="phone"
+                aria-label="Phone Number"
+                className="form-input form-input-pill"
+                style={{ paddingLeft: 40 }}
+                placeholder="Phone (Optional)"
+                {...phoneReg}
+                onFocus={() => setFocusedField('field')}
+                onBlur={(e) => {
+                  phoneReg.onBlur(e);
+                  setFocusedField((prev) => (prev === 'field' ? null : prev));
+                }}
+              />
+            </div>
+            {errors.phone && <span className="form-error">{errors.phone.message}</span>}
+          </div>
+
+          <div className="form-group">
+            <div style={{ position: 'relative' }}>
+              <Lock
+                size={16}
+                style={{
+                  position: 'absolute',
+                  left: 14,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  color: 'var(--text-muted)',
+                  pointerEvents: 'none',
+                }}
+              />
+              <input
+                id="password"
+                type={showPassword ? 'text' : 'password'}
+                aria-label="Password"
+                className="form-input form-input-pill"
+                style={{ paddingLeft: 40, paddingRight: 42 }}
+                placeholder="Password (8+ chars, 1 upper, 1 number)"
+                {...passwordReg}
+                onFocus={() => setFocusedField('password')}
+                onBlur={(e) => {
+                  passwordReg.onBlur(e);
+                  setFocusedField((prev) => (prev === 'password' ? null : prev));
+                }}
+                onChange={(e) => {
+                  if (authOutcome) setAuthOutcome(null);
+                  if (serverError) setServerError(null);
+                  passwordReg.onChange(e);
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((s) => !s)}
+                aria-label="Toggle password visibility"
+                style={{
+                  position: 'absolute',
+                  right: 12,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--text-muted)',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                }}
+              >
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+            {errors.password && <span className="form-error">{errors.password.message}</span>}
+          </div>
+
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={isSubmitting || authOutcome === 'success'}
+          >
+            {isSubmitting ? 'Creating Account...' : 'Sign Up'}
+            <ArrowRight size={16} />
+          </button>
+
+          <div
+            style={{
+              marginTop: '0.5rem',
+              paddingTop: '0.85rem',
+              borderTop: '1px solid var(--glass-border)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              fontSize: '0.82rem',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <span>Already have an account?</span>
+            <Link href="/login" style={{ color: 'var(--accent-secondary)', fontWeight: 700 }}>
+              Sign In →
             </Link>
           </div>
-        ) : (
-          <form onSubmit={handleSubmit(onSubmit)} style={{ display: 'flex', flexDirection: 'column', gap: '0.95rem' }}>
-            {serverError && (
-              <div style={{ padding: '0.7rem', borderRadius: 10, background: 'var(--danger-bg)', color: 'var(--danger)', fontSize: '0.84rem' }}>
-                {serverError}
-              </div>
-            )}
-
-            <div className="form-group">
-              <label className="form-label" htmlFor="fullName">Full Name</label>
-              <div style={{ position: 'relative' }}>
-                <User size={16} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-                <input id="fullName" className="form-input" style={{ paddingLeft: 38 }} placeholder="Jane Doe" {...register('fullName')} />
-              </div>
-              {errors.fullName && <span className="form-error">{errors.fullName.message}</span>}
-            </div>
-
-            <div className="form-group">
-              <label className="form-label" htmlFor="email">Email Address</label>
-              <div style={{ position: 'relative' }}>
-                <Mail size={16} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-                <input id="email" type="email" className="form-input" style={{ paddingLeft: 38 }} placeholder="jane@company.com" {...register('email')} />
-              </div>
-              {errors.email && <span className="form-error">{errors.email.message}</span>}
-            </div>
-
-            <div className="form-group">
-              <label className="form-label" htmlFor="phone">Phone Number (Optional)</label>
-              <div style={{ position: 'relative' }}>
-                <Phone size={16} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-                <input id="phone" className="form-input" style={{ paddingLeft: 38 }} placeholder="+91 98765 43210" {...register('phone')} />
-              </div>
-              {errors.phone && <span className="form-error">{errors.phone.message}</span>}
-            </div>
-
-            <div className="form-group">
-              <label className="form-label" htmlFor="password">Password</label>
-              <div style={{ position: 'relative' }}>
-                <Lock size={16} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-                <input id="password" type="password" className="form-input" style={{ paddingLeft: 38 }} placeholder="Min 8 chars, 1 uppercase, 1 number" {...register('password')} />
-              </div>
-              {errors.password && <span className="form-error">{errors.password.message}</span>}
-            </div>
-
-            <button type="submit" className="btn btn-primary" disabled={isSubmitting}>
-              {isSubmitting ? 'Creating Secure Account...' : 'Sign Up'}
-            </button>
-
-            <div style={{ textAlign: 'center', fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
-              Already registered?{' '}
-              <Link href="/login" style={{ color: 'var(--accent-secondary)', fontWeight: 700 }}>
-                Sign in
-              </Link>
-            </div>
-          </form>
-        )}
-      </div>
-    </div>
+        </form>
+      )}
+    </Auth3DStage>
   );
 }
-

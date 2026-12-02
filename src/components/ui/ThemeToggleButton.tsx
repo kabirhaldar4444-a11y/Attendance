@@ -4,8 +4,8 @@ import React, { useId } from 'react';
 import { useTheme } from './ThemeProvider';
 
 export function ThemeToggleButton({ compact = false }: { compact?: boolean }) {
-  const { theme, toggleTheme } = useTheme();
-  const isDark = theme === 'dark';
+  const { theme, mounted, toggleTheme } = useTheme();
+  const isDark = mounted ? theme === 'dark' : false;
   const inputId = useId();
 
   return (
