@@ -2,7 +2,8 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { forgotPasswordSchema } from '@/lib/validation';
-import { publicEnv, isSupabaseConfigured } from '@/lib/env';
+import { isSupabaseConfigured } from '@/lib/env';
+import { getAppOrigin } from '@/lib/request-url';
 
 export async function POST(request: NextRequest) {
   try {
@@ -22,10 +23,11 @@ export async function POST(request: NextRequest) {
     }
 
     const supabase = await createSupabaseServerClient();
+    const origin = getAppOrigin(request);
     const { error } = await supabase.auth.resetPasswordForEmail(
       parsed.data.email.toLowerCase(),
       {
-        redirectTo: `${publicEnv.appUrl}/reset-password`,
+        redirectTo: `${origin}/reset-password`,
       }
     );
 

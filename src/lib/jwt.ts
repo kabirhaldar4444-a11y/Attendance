@@ -115,10 +115,10 @@ export async function verifyRefreshJwt(token: string): Promise<AppJwtClaims | nu
   }
 }
 
-export function getJwtCookieOptions(maxAgeSeconds: number) {
+export function getJwtCookieOptions(maxAgeSeconds: number, isSecure = false) {
   return {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
+    secure: isSecure,
     sameSite: 'lax' as const,
     path: '/',
     maxAge: maxAgeSeconds,

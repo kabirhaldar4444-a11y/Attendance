@@ -1,4 +1,4 @@
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import {
   ACCESS_JWT_COOKIE,
@@ -17,6 +17,7 @@ import {
 } from './redis';
 import { getSupabaseDbClient } from './supabase/admin';
 import { serverEnv, isSupabaseConfigured } from './env';
+import { isSecureRequest } from './request-url';
 import {
   HARDCODED_SUPERADMIN_ID,
   getHardcodedSuperAdminSession,
@@ -165,7 +166,12 @@ export async function getCurrentSession(): Promise<AuthSessionUser | null> {
     if (!claims) return null;
 
     try {
-      cookieStore.set(ACCESS_JWT_COOKIE, refreshedToken, getJwtCookieOptions(serverEnv.jwtAccessTtlSeconds));
+      const reqHeaders = await headers();
+      cookieStore.set(
+        ACCESS_JWT_COOKIE,
+        refreshedToken,
+        getJwtCookieOptions(serverEnv.jwtAccessTtlSeconds, isSecureRequest(reqHeaders))
+      );
     } catch {
       // Ignore if called from Server Component render
     }

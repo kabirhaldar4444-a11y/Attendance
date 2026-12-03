@@ -4,6 +4,7 @@ import { requireApiSession } from '@/lib/rbac';
 import { getSupabaseDbClient } from '@/lib/supabase/admin';
 import { cacheGet, cacheSet, getRedisHealth } from '@/lib/redis';
 import { isSupabaseConfigured } from '@/lib/env';
+import { HARDCODED_SUPERADMIN_ID } from '@/lib/superadmin-auth';
 
 export async function GET() {
   const auth = await requireApiSession();
@@ -17,9 +18,12 @@ export async function GET() {
     ? { isHoliday: true, isSunday: true, name: 'Sunday Weekly Holiday' }
     : { isHoliday: false, isSunday: false, name: null };
 
-  if (!isSupabaseConfigured()) {
+  if (!isSupabaseConfigured() || session.userId === HARDCODED_SUPERADMIN_ID) {
+    const missingEnv = !isSupabaseConfigured();
     return NextResponse.json({
-      supabaseConfigured: false,
+      supabaseConfigured: !missingEnv,
+      bootstrapMode: true,
+      bootstrapReason: missingEnv ? 'missing_env_vars' : 'schema_or_auth_missing',
       todayHoliday: fallbackHoliday,
       stats: {
         totalEmployees: 0,

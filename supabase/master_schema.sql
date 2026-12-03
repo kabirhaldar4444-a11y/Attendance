@@ -1655,6 +1655,212 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.rpc_resolve_login_email(
+  p_identifier TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_ident TEXT := TRIM(COALESCE(p_identifier, ''));
+  v_email TEXT;
+  v_count INTEGER := 0;
+BEGIN
+  IF v_ident = '' THEN
+    RETURN jsonb_build_object('email', NULL, 'ambiguous', false);
+  END IF;
+
+  IF position('@' in v_ident) > 0 THEN
+    RETURN jsonb_build_object('email', LOWER(v_ident), 'ambiguous', false);
+  END IF;
+
+  SELECT p.email
+  INTO v_email
+  FROM public.employees e
+  JOIN public.profiles p ON p.id = e.profile_id
+  WHERE e.deleted_at IS NULL
+    AND UPPER(e.employee_code) = UPPER(v_ident)
+  LIMIT 1;
+
+  IF v_email IS NOT NULL THEN
+    RETURN jsonb_build_object('email', LOWER(v_email), 'ambiguous', false);
+  END IF;
+
+  SELECT COUNT(*), MIN(LOWER(email))
+  INTO v_count, v_email
+  FROM public.profiles
+  WHERE LOWER(full_name) = LOWER(v_ident);
+
+  IF v_count = 1 AND v_email IS NOT NULL THEN
+    RETURN jsonb_build_object('email', v_email, 'ambiguous', false);
+  ELSIF v_count > 1 THEN
+    RETURN jsonb_build_object('email', NULL, 'ambiguous', true);
+  END IF;
+
+  RETURN jsonb_build_object('email', NULL, 'ambiguous', false);
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.rpc_resolve_login_email(TEXT) TO anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.rpc_admin_create_employee_account(
+  p_actor_id UUID,
+  p_email TEXT,
+  p_password TEXT,
+  p_full_name TEXT,
+  p_phone TEXT DEFAULT NULL,
+  p_department_id UUID DEFAULT NULL,
+  p_shift_id UUID DEFAULT NULL,
+  p_designation TEXT DEFAULT 'Associate',
+  p_reporting_manager_id UUID DEFAULT NULL,
+  p_role public.app_role DEFAULT 'employee',
+  p_can_approve_leave BOOLEAN DEFAULT false,
+  p_can_assist_attendance BOOLEAN DEFAULT false,
+  p_branch_location TEXT DEFAULT 'Headquarters',
+  p_joining_date DATE DEFAULT CURRENT_DATE,
+  p_employment_status TEXT DEFAULT 'active'
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_actor public.profiles%ROWTYPE;
+  v_email TEXT := LOWER(TRIM(COALESCE(p_email, '')));
+  v_full_name TEXT := TRIM(COALESCE(p_full_name, ''));
+  v_user_id UUID := gen_random_uuid();
+  v_dept_id UUID := p_department_id;
+  v_activated JSONB;
+  v_emp public.employees%ROWTYPE;
+  v_profile public.profiles%ROWTYPE;
+BEGIN
+  IF auth.uid() IS NOT NULL AND auth.uid() <> p_actor_id THEN
+    RAISE EXCEPTION 'Forbidden: Actor mismatch.';
+  END IF;
+
+  SELECT * INTO v_actor
+  FROM public.profiles
+  WHERE id = p_actor_id AND is_active = true AND is_approved = true;
+
+  IF NOT FOUND OR v_actor.role NOT IN ('superadmin', 'admin') THEN
+    RAISE EXCEPTION 'Forbidden: Only Super Admin or Admin can create employee accounts.';
+  END IF;
+
+  IF p_role IN ('superadmin', 'admin') AND v_actor.role <> 'superadmin' THEN
+    RAISE EXCEPTION 'Forbidden: Only Super Admin can create Admin or Super Admin accounts.';
+  END IF;
+
+  IF v_email = '' OR position('@' in v_email) = 0 THEN
+    RAISE EXCEPTION 'Valid work email is required.';
+  END IF;
+
+  IF v_full_name = '' THEN
+    RAISE EXCEPTION 'Full name is required.';
+  END IF;
+
+  IF length(COALESCE(p_password, '')) < 6 THEN
+    RAISE EXCEPTION 'Password must be at least 6 characters.';
+  END IF;
+
+  IF v_dept_id IS NULL THEN
+    SELECT id INTO v_dept_id
+    FROM public.departments
+    WHERE organization_id = v_actor.organization_id AND deleted_at IS NULL
+    ORDER BY created_at ASC
+    LIMIT 1;
+  END IF;
+
+  IF v_dept_id IS NULL THEN
+    RAISE EXCEPTION 'Please create at least one department first.';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.departments
+    WHERE id = v_dept_id AND organization_id = v_actor.organization_id AND deleted_at IS NULL
+  ) THEN
+    RAISE EXCEPTION 'Department not found in your organization.';
+  END IF;
+
+  IF v_actor.role = 'admin' AND NOT public.has_department_scope(v_dept_id) THEN
+    RAISE EXCEPTION 'Forbidden: You cannot create employees outside your department scope.';
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM auth.users WHERE LOWER(email) = v_email) THEN
+    RAISE EXCEPTION 'An account with this email already exists.';
+  END IF;
+
+  INSERT INTO auth.users (
+    instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+    raw_app_meta_data, raw_user_meta_data, confirmation_token, recovery_token,
+    email_change_token_new, email_change, created_at, updated_at
+  ) VALUES (
+    '00000000-0000-0000-0000-000000000000',
+    v_user_id,
+    'authenticated',
+    'authenticated',
+    v_email,
+    crypt(p_password, gen_salt('bf', 10)),
+    now(),
+    '{"provider":"email","providers":["email"]}'::jsonb,
+    jsonb_build_object('full_name', v_full_name, 'phone', NULLIF(TRIM(COALESCE(p_phone, '')), '')),
+    '', '', '', '',
+    now(), now()
+  );
+
+  INSERT INTO auth.identities (
+    id, user_id, provider_id, identity_data, provider, last_sign_in_at, created_at, updated_at
+  ) VALUES (
+    gen_random_uuid(),
+    v_user_id,
+    v_user_id::TEXT,
+    jsonb_build_object('sub', v_user_id::TEXT, 'email', v_email),
+    'email',
+    now(), now(), now()
+  );
+
+  v_activated := public.rpc_assign_and_activate_employee(
+    p_actor_id,
+    v_user_id,
+    v_dept_id,
+    p_shift_id,
+    COALESCE(NULLIF(TRIM(p_designation), ''), 'Associate'),
+    p_reporting_manager_id,
+    p_role
+  );
+
+  IF v_actor.role = 'superadmin' AND (COALESCE(p_can_approve_leave, false) OR COALESCE(p_can_assist_attendance, false)) THEN
+    UPDATE public.profiles
+    SET can_approve_leave = COALESCE(p_can_approve_leave, false),
+        can_assist_attendance = COALESCE(p_can_assist_attendance, false),
+        updated_at = now()
+    WHERE id = v_user_id;
+  END IF;
+
+  UPDATE public.employees
+  SET branch_location = COALESCE(NULLIF(TRIM(p_branch_location), ''), 'Headquarters'),
+      joining_date = COALESCE(p_joining_date, CURRENT_DATE),
+      employment_status = CASE
+        WHEN p_employment_status IN ('pending', 'active', 'probation', 'on_notice', 'inactive', 'terminated')
+        THEN p_employment_status
+        ELSE 'active'
+      END,
+      updated_at = now()
+  WHERE profile_id = v_user_id
+  RETURNING * INTO v_emp;
+
+  SELECT * INTO v_profile FROM public.profiles WHERE id = v_user_id;
+
+  RETURN jsonb_build_object('profile', to_jsonb(v_profile), 'employee', to_jsonb(v_emp));
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.rpc_admin_create_employee_account(
+  UUID, TEXT, TEXT, TEXT, TEXT, UUID, UUID, TEXT, UUID, public.app_role, BOOLEAN, BOOLEAN, TEXT, DATE, TEXT
+) TO authenticated;
+
 -- ----------------------------------------------------------------------------
 -- 8. ROW LEVEL SECURITY (RLS) POLICIES
 -- ----------------------------------------------------------------------------

@@ -37,6 +37,8 @@ const DashboardCharts = dynamic(
 
 interface DashboardPayload {
   supabaseConfigured?: boolean;
+  bootstrapMode?: boolean;
+  bootstrapReason?: 'missing_env_vars' | 'schema_or_auth_missing';
   todayHoliday?: { isHoliday: boolean; isSunday: boolean; name: string | null };
   stats: {
     totalEmployees: number;
@@ -173,7 +175,7 @@ export function OrgDashboardView({ role }: { role: AppRole }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      {data.supabaseConfigured === false && (
+      {(data.supabaseConfigured === false || data.bootstrapMode) && (
         <div
           className="glass-panel"
           style={{
@@ -184,7 +186,15 @@ export function OrgDashboardView({ role }: { role: AppRole }) {
             fontWeight: 600,
           }}
         >
-          Signed in via Super Admin local bootstrap mode. Connect Supabase in <code>.env.local</code> and run <code>supabase/master_schema.sql</code> to load live workforce & attendance data.
+          {data.supabaseConfigured === false || data.bootstrapReason === 'missing_env_vars' ? (
+            <>
+              Signed in via Super Admin local bootstrap mode because Supabase environment variables are missing on this server. Add <code>NEXT_PUBLIC_SUPABASE_URL</code>, <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code>, <code>JWT_ACCESS_SECRET</code>, and <code>JWT_REFRESH_SECRET</code> in your hosting provider&apos;s Environment Variables (or <code>.env.local</code> locally), then redeploy.
+            </>
+          ) : (
+            <>
+              Signed in via Super Admin local bootstrap mode. Supabase keys are configured, but <code>supabase/master_schema.sql</code> has not initialized <code>superadmin@pulseattend.local</code> yet. Run <code>supabase/master_schema.sql</code> in Supabase SQL Editor, then sign out and sign in again.
+            </>
+          )}
         </div>
       )}
 

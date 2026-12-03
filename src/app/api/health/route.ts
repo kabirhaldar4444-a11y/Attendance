@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getRedisHealth } from '@/lib/redis';
-import { isSupabaseConfigured } from '@/lib/env';
+import { isSupabaseAdminConfigured, isSupabaseConfigured } from '@/lib/env';
 
 export async function GET() {
   const redis = await getRedisHealth();
@@ -8,6 +8,7 @@ export async function GET() {
     status: 'ok',
     timestamp: new Date().toISOString(),
     supabaseConfigured: isSupabaseConfigured(),
+    supabaseAdminConfigured: isSupabaseAdminConfigured(),
     redis,
   });
 }

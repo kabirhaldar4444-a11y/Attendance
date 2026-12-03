@@ -122,73 +122,124 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  if (!isSupabaseAdminConfigured()) {
+  if (!isSupabaseConfigured()) {
     return NextResponse.json(
       {
         error:
-          'Creating new users directly from the admin panel requires SUPABASE_SERVICE_ROLE_KEY in .env.local (or have the employee sign up at /signup and then click Assign & Activate).',
+          'Supabase environment variables (NEXT_PUBLIC_SUPABASE_URL & NEXT_PUBLIC_SUPABASE_ANON_KEY) are not configured on the server.',
       },
-      { status: 400 }
+      { status: 503 }
     );
   }
 
-  const admin = getSupabaseAdminClient();
   const tempPassword = input.password || `Pulse#${Math.random().toString(36).slice(2, 10)}9`;
 
-  const { data: createdAuth, error: authErr } = await admin.auth.admin.createUser({
-    email: input.email.toLowerCase(),
-    password: tempPassword,
-    email_confirm: true,
-    user_metadata: {
-      full_name: input.fullName,
-      phone: input.phone || null,
-    },
-  });
+  if (isSupabaseAdminConfigured()) {
+    const admin = getSupabaseAdminClient();
 
-  if (authErr || !createdAuth.user) {
-    return NextResponse.json({ error: authErr?.message || 'Failed to create auth user.' }, { status: 400 });
+    const { data: createdAuth, error: authErr } = await admin.auth.admin.createUser({
+      email: input.email.toLowerCase(),
+      password: tempPassword,
+      email_confirm: true,
+      user_metadata: {
+        full_name: input.fullName,
+        phone: input.phone || null,
+      },
+    });
+
+    if (authErr || !createdAuth.user) {
+      return NextResponse.json({ error: authErr?.message || 'Failed to create auth user.' }, { status: 400 });
+    }
+
+    // Trigger created profile & shell employee; now assign department & activate atomically via RPC
+    const { data: activated, error: rpcErr } = await admin.rpc('rpc_assign_and_activate_employee', {
+      p_actor_id: session.userId,
+      p_target_profile_id: createdAuth.user.id,
+      p_department_id: input.departmentId,
+      p_shift_id: input.shiftId || null,
+      p_designation: input.designation,
+      p_reporting_manager_id: input.reportingManagerId || null,
+      p_role: input.role,
+    });
+
+    if (rpcErr) {
+      return NextResponse.json({ error: rpcErr.message }, { status: 400 });
+    }
+
+    if (session.role === 'superadmin' && (input.canApproveLeave || input.canAssistAttendance)) {
+      await admin
+        .from('profiles')
+        .update({
+          can_approve_leave: Boolean(input.canApproveLeave),
+          can_assist_attendance: Boolean(input.canAssistAttendance),
+        })
+        .eq('id', createdAuth.user.id);
+    }
+
+    if (input.branchLocation || input.joiningDate) {
+      await admin
+        .from('employees')
+        .update({
+          branch_location: input.branchLocation || 'Headquarters',
+          joining_date: input.joiningDate || new Date().toISOString().slice(0, 10),
+          employment_status: input.employmentStatus,
+        })
+        .eq('profile_id', createdAuth.user.id);
+    }
+
+    await invalidateOrgCaches(session.organizationId);
+    await invalidateUserRbacCache(createdAuth.user.id);
+
+    return NextResponse.json(
+      { ok: true, data: activated, temporaryPassword: input.password ? undefined : tempPassword },
+      { status: 201 }
+    );
   }
 
-  // Trigger created profile & shell employee; now assign department & activate atomically via RPC
-  const { data: activated, error: rpcErr } = await admin.rpc('rpc_assign_and_activate_employee', {
+  // Anon-key + SSR authenticated session mode: create user + profile + employee atomically via SECURITY DEFINER RPC
+  const db = await getSupabaseDbClient();
+  const { data: rpcCreated, error: rpcCreateErr } = await db.rpc('rpc_admin_create_employee_account', {
     p_actor_id: session.userId,
-    p_target_profile_id: createdAuth.user.id,
+    p_email: input.email.toLowerCase(),
+    p_password: tempPassword,
+    p_full_name: input.fullName,
+    p_phone: input.phone || null,
     p_department_id: input.departmentId,
     p_shift_id: input.shiftId || null,
     p_designation: input.designation,
     p_reporting_manager_id: input.reportingManagerId || null,
     p_role: input.role,
+    p_can_approve_leave: session.role === 'superadmin' ? Boolean(input.canApproveLeave) : false,
+    p_can_assist_attendance: session.role === 'superadmin' ? Boolean(input.canAssistAttendance) : false,
+    p_branch_location: input.branchLocation || 'Headquarters',
+    p_joining_date: input.joiningDate || new Date().toISOString().slice(0, 10),
+    p_employment_status: input.employmentStatus,
   });
 
-  if (rpcErr) {
-    return NextResponse.json({ error: rpcErr.message }, { status: 400 });
+  if (rpcCreateErr) {
+    const msg = rpcCreateErr.message || 'Failed to create employee.';
+    if (msg.includes('rpc_admin_create_employee_account') || rpcCreateErr.code === 'PGRST202') {
+      return NextResponse.json(
+        {
+          error:
+            'Database function rpc_admin_create_employee_account is missing. Re-run the latest supabase/master_schema.sql in Supabase SQL Editor (or add SUPABASE_SERVICE_ROLE_KEY to server environment variables).',
+        },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ error: msg }, { status: 400 });
   }
 
-  if (session.role === 'superadmin' && (input.canApproveLeave || input.canAssistAttendance)) {
-    await admin
-      .from('profiles')
-      .update({
-        can_approve_leave: Boolean(input.canApproveLeave),
-        can_assist_attendance: Boolean(input.canAssistAttendance),
-      })
-      .eq('id', createdAuth.user.id);
-  }
-
-  if (input.branchLocation || input.joiningDate) {
-    await admin
-      .from('employees')
-      .update({
-        branch_location: input.branchLocation || 'Headquarters',
-        joining_date: input.joiningDate || new Date().toISOString().slice(0, 10),
-        employment_status: input.employmentStatus,
-      })
-      .eq('profile_id', createdAuth.user.id);
-  }
-
+  const createdProfileId = (rpcCreated as { profile?: { id?: string } } | null)?.profile?.id;
   await invalidateOrgCaches(session.organizationId);
-  await invalidateUserRbacCache(createdAuth.user.id);
+  if (createdProfileId) {
+    await invalidateUserRbacCache(createdProfileId);
+  }
 
-  return NextResponse.json({ ok: true, data: activated, temporaryPassword: input.password ? undefined : tempPassword }, { status: 201 });
+  return NextResponse.json(
+    { ok: true, data: rpcCreated, temporaryPassword: input.password ? undefined : tempPassword },
+    { status: 201 }
+  );
 }
 
 export async function PATCH(request: NextRequest) {

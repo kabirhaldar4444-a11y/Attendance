@@ -13,6 +13,7 @@ import {
 } from '@/lib/jwt';
 import { buildJwtInputFromDb, getDestinationForUser, writeAuditLog } from '@/lib/rbac';
 import { serverEnv, isSupabaseConfigured, isSupabaseAdminConfigured } from '@/lib/env';
+import { isSecureRequest } from '@/lib/request-url';
 import {
   HARDCODED_SUPERADMIN_EMAIL,
   HARDCODED_SUPERADMIN_ID,
@@ -49,6 +50,19 @@ async function resolveEmailFromIdentifier(identifier: string): Promise<{
   }
 
   if (!isSupabaseAdminConfigured()) {
+    try {
+      const supabase = await createSupabaseServerClient();
+      const { data: rpcResolved, error: rpcErr } = await supabase.rpc('rpc_resolve_login_email', {
+        p_identifier: trimmed,
+      });
+      if (!rpcErr && rpcResolved && typeof rpcResolved === 'object') {
+        const resObj = rpcResolved as { email?: string | null; ambiguous?: boolean };
+        if (resObj.ambiguous) return { email: null, ambiguous: true };
+        if (resObj.email) return { email: String(resObj.email).toLowerCase() };
+      }
+    } catch {
+      // Fallback gracefully if RPC is not deployed yet
+    }
     return { email: null };
   }
 
@@ -221,15 +235,16 @@ export async function POST(request: NextRequest) {
         },
       });
 
+      const secureCookie = isSecureRequest(request);
       response.cookies.set(
         ACCESS_JWT_COOKIE,
         accessToken,
-        getJwtCookieOptions(serverEnv.jwtAccessTtlSeconds)
+        getJwtCookieOptions(serverEnv.jwtAccessTtlSeconds, secureCookie)
       );
       response.cookies.set(
         REFRESH_JWT_COOKIE,
         refreshToken,
-        getJwtCookieOptions(serverEnv.jwtRefreshTtlSeconds)
+        getJwtCookieOptions(serverEnv.jwtRefreshTtlSeconds, secureCookie)
       );
 
       return response;
@@ -237,7 +252,10 @@ export async function POST(request: NextRequest) {
 
     if (!isSupabaseConfigured()) {
       return NextResponse.json(
-        { error: 'Supabase credentials are not configured in .env.local.' },
+        {
+          error:
+            'Supabase environment variables (NEXT_PUBLIC_SUPABASE_URL & NEXT_PUBLIC_SUPABASE_ANON_KEY) are not configured on the server.',
+        },
         { status: 503 }
       );
     }
@@ -323,15 +341,16 @@ export async function POST(request: NextRequest) {
       },
     });
 
+    const secureCookie = isSecureRequest(request);
     response.cookies.set(
       ACCESS_JWT_COOKIE,
       accessToken,
-      getJwtCookieOptions(serverEnv.jwtAccessTtlSeconds)
+      getJwtCookieOptions(serverEnv.jwtAccessTtlSeconds, secureCookie)
     );
     response.cookies.set(
       REFRESH_JWT_COOKIE,
       refreshToken,
-      getJwtCookieOptions(serverEnv.jwtRefreshTtlSeconds)
+      getJwtCookieOptions(serverEnv.jwtRefreshTtlSeconds, secureCookie)
     );
 
     return response;

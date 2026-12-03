@@ -4,6 +4,7 @@ import { getSupabaseDbClient } from '@/lib/supabase/admin';
 import { departmentSchema } from '@/lib/validation';
 import { cacheGet, cacheSet, invalidateOrgCaches } from '@/lib/redis';
 import { isSupabaseConfigured } from '@/lib/env';
+import { HARDCODED_SUPERADMIN_ID } from '@/lib/superadmin-auth';
 
 export async function GET() {
   const auth = await requireApiSession();
@@ -67,6 +68,24 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
   const { session } = auth;
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json(
+      {
+        error:
+          'Supabase environment variables (NEXT_PUBLIC_SUPABASE_URL & NEXT_PUBLIC_SUPABASE_ANON_KEY) are not configured on the server.',
+      },
+      { status: 503 }
+    );
+  }
+  if (session.userId === HARDCODED_SUPERADMIN_ID) {
+    return NextResponse.json(
+      {
+        error:
+          'Super Admin local bootstrap mode cannot write to Supabase. Run supabase/master_schema.sql in Supabase SQL Editor and sign out & sign back in.',
+      },
+      { status: 400 }
+    );
+  }
   const body = await request.json();
   const parsed = departmentSchema.safeParse(body);
   if (!parsed.success) {
@@ -112,6 +131,15 @@ export async function PATCH(request: NextRequest) {
   const auth = await requireApiSession({ allowedRoles: ['superadmin', 'admin'] });
   if ('error' in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json(
+      {
+        error:
+          'Supabase environment variables (NEXT_PUBLIC_SUPABASE_URL & NEXT_PUBLIC_SUPABASE_ANON_KEY) are not configured on the server.',
+      },
+      { status: 503 }
+    );
   }
   const { session } = auth;
   const body = await request.json();
@@ -169,6 +197,15 @@ export async function DELETE(request: NextRequest) {
   const auth = await requireApiSession({ allowedRoles: ['superadmin'] });
   if ('error' in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json(
+      {
+        error:
+          'Supabase environment variables (NEXT_PUBLIC_SUPABASE_URL & NEXT_PUBLIC_SUPABASE_ANON_KEY) are not configured on the server.',
+      },
+      { status: 503 }
+    );
   }
   const { session } = auth;
   const { searchParams } = new URL(request.url);

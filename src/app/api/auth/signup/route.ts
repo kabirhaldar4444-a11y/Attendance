@@ -10,13 +10,14 @@ import {
   signRefreshJwt,
 } from '@/lib/jwt';
 import { buildJwtInputFromDb } from '@/lib/rbac';
-import { serverEnv, publicEnv, isSupabaseConfigured } from '@/lib/env';
+import { serverEnv, isSupabaseConfigured } from '@/lib/env';
+import { getAppOrigin, isSecureRequest } from '@/lib/request-url';
 
 export async function POST(request: NextRequest) {
   try {
     if (!isSupabaseConfigured()) {
       return NextResponse.json(
-        { error: 'Supabase credentials are not configured in .env.local.' },
+        { error: 'Supabase environment variables (NEXT_PUBLIC_SUPABASE_URL & NEXT_PUBLIC_SUPABASE_ANON_KEY) are not configured on the server.' },
         { status: 503 }
       );
     }
@@ -42,11 +43,12 @@ export async function POST(request: NextRequest) {
     const { fullName, email, phone, password } = parsed.data;
     const supabase = await createSupabaseServerClient();
 
+    const origin = getAppOrigin(request);
     const { data, error } = await supabase.auth.signUp({
       email: email.toLowerCase(),
       password,
       options: {
-        emailRedirectTo: `${publicEnv.appUrl}/login/employee`,
+        emailRedirectTo: `${origin}/login/employee`,
         data: {
           full_name: fullName,
           phone: phone || null,
@@ -100,15 +102,16 @@ export async function POST(request: NextRequest) {
       redirectTo: '/welcome',
     });
 
+    const secureCookie = isSecureRequest(request);
     response.cookies.set(
       ACCESS_JWT_COOKIE,
       accessToken,
-      getJwtCookieOptions(serverEnv.jwtAccessTtlSeconds)
+      getJwtCookieOptions(serverEnv.jwtAccessTtlSeconds, secureCookie)
     );
     response.cookies.set(
       REFRESH_JWT_COOKIE,
       refreshToken,
-      getJwtCookieOptions(serverEnv.jwtRefreshTtlSeconds)
+      getJwtCookieOptions(serverEnv.jwtRefreshTtlSeconds, secureCookie)
     );
 
     return response;

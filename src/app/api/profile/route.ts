@@ -3,6 +3,7 @@ import { buildJwtInputFromDb, requireApiSession } from '@/lib/rbac';
 import { getSupabaseDbClient } from '@/lib/supabase/admin';
 import { invalidateOrgCaches, invalidateUserRbacCache } from '@/lib/redis';
 import { isSupabaseConfigured, serverEnv } from '@/lib/env';
+import { isSecureRequest } from '@/lib/request-url';
 import { HARDCODED_SUPERADMIN_ID } from '@/lib/superadmin-auth';
 import {
   ACCESS_JWT_COOKIE,
@@ -173,6 +174,7 @@ export async function PATCH(request: NextRequest) {
 
   const jwtInput = await buildJwtInputFromDb(session.userId);
   if (jwtInput) {
+    const secureCookie = isSecureRequest(request);
     const [{ token: accessToken }, { token: refreshToken }] = await Promise.all([
       signAccessJwt(jwtInput),
       signRefreshJwt(jwtInput),
@@ -180,12 +182,12 @@ export async function PATCH(request: NextRequest) {
     response.cookies.set(
       ACCESS_JWT_COOKIE,
       accessToken,
-      getJwtCookieOptions(serverEnv.jwtAccessTtlSeconds)
+      getJwtCookieOptions(serverEnv.jwtAccessTtlSeconds, secureCookie)
     );
     response.cookies.set(
       REFRESH_JWT_COOKIE,
       refreshToken,
-      getJwtCookieOptions(serverEnv.jwtRefreshTtlSeconds)
+      getJwtCookieOptions(serverEnv.jwtRefreshTtlSeconds, secureCookie)
     );
   }
 
