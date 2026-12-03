@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { requireApiSession, canAccessDepartment, writeAuditLog } from '@/lib/rbac';
 import { getSupabaseAdminClient, getSupabaseDbClient } from '@/lib/supabase/admin';
 import { assignPendingUserSchema, createEmployeeSchema } from '@/lib/validation';
-import { invalidateOrgCaches, invalidateUserRbacCache } from '@/lib/redis';
+import { cacheGet, cacheSet, invalidateOrgCaches, invalidateUserRbacCache } from '@/lib/redis';
 import { isSupabaseConfigured, isSupabaseAdminConfigured } from '@/lib/env';
 
 export async function GET(request: NextRequest) {
@@ -30,6 +30,16 @@ export async function GET(request: NextRequest) {
   const fetchAll = searchParams.get('all') === 'true';
   const page = Math.max(1, Number(searchParams.get('page') || '1'));
   const pageSize = Math.min(100, Math.max(1, Number(searchParams.get('pageSize') || '20')));
+
+  const scopeSig =
+    session.role === 'superadmin'
+      ? 'all'
+      : `${session.role}:${session.departmentId || ''}:${session.scopedDepartmentIds.join(',')}`;
+  const cacheKey = `emp:org:${session.organizationId}:${scopeSig}:${deptFilter}:${onboardingFilter}:${adminsOnly}:${fetchAll}:${search}:${page}:${pageSize}`;
+  const cached = await cacheGet<Record<string, unknown>>(cacheKey);
+  if (cached) {
+    return NextResponse.json({ ...cached, cacheHit: true });
+  }
 
   const admin = await getSupabaseDbClient();
   let query = admin
@@ -86,13 +96,15 @@ export async function GET(request: NextRequest) {
     ? filtered
     : filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
 
-  return NextResponse.json({
+  const payload = {
     employees,
     total,
     page: safePage,
     pageSize,
     totalPages,
-  });
+  };
+  await cacheSet(cacheKey, payload, 25);
+  return NextResponse.json(payload);
 }
 
 export async function POST(request: NextRequest) {

@@ -168,22 +168,13 @@ export function PortalShell({
           toast({ title: item.title, description: item.message, type: 'info' });
         }
       )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'attendance' },
-        () => {
-          if (user.role === 'superadmin' || user.role === 'admin' || user.role === 'staff') {
-            router.refresh();
-          }
-        }
-      )
       .subscribe();
 
     return () => {
       active = false;
       supabase.removeChannel(channel);
     };
-  }, [user.userId, user.role, router, toast]);
+  }, [user.userId, toast]);
 
   const handleMarkAllRead = async () => {
     await fetch('/api/notifications', { method: 'PATCH' });

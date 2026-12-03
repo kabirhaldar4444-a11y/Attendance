@@ -71,9 +71,7 @@ export default function SignupPage() {
       }
 
       toast({ title: 'Welcome to PulseAttend', description: 'Redirecting to onboarding...', type: 'success' });
-      await new Promise((resolve) => setTimeout(resolve, 550));
       router.push(data.redirectTo || '/welcome');
-      router.refresh();
     } catch {
       setAuthOutcome('error');
       setServerError('Network error. Please try again.');

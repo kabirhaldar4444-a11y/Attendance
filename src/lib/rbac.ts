@@ -43,6 +43,8 @@ export function getDestinationForUser(user: Pick<AuthSessionUser, 'role' | 'onbo
   return ROLE_DASHBOARD_MAP[user.role];
 }
 
+const inflightRbacHydrations = new Map<string, Promise<Omit<AuthSessionUser, 'jti'> | null>>();
+
 export async function hydrateUserRbacFromDb(userId: string): Promise<Omit<AuthSessionUser, 'jti'> | null> {
   if (userId === HARDCODED_SUPERADMIN_ID) {
     const fallback = getHardcodedSuperAdminSession();
@@ -52,53 +54,66 @@ export async function hydrateUserRbacFromDb(userId: string): Promise<Omit<AuthSe
 
   if (!isSupabaseConfigured()) return null;
 
-  const admin = await getSupabaseDbClient();
-  const { data: profile, error } = await admin
-    .from('profiles')
-    .select(
-      'id, organization_id, email, full_name, role, onboarding_status, is_approved, is_active, can_approve_leave, can_assist_attendance, session_version'
-    )
-    .eq('id', userId)
-    .maybeSingle();
+  const existing = inflightRbacHydrations.get(userId);
+  if (existing) return existing;
 
-  if (error || !profile) return null;
+  const promise = (async (): Promise<Omit<AuthSessionUser, 'jti'> | null> => {
+    const admin = await getSupabaseDbClient();
+    const [profileRes, empRes, scopesRes] = await Promise.all([
+      admin
+        .from('profiles')
+        .select(
+          'id, organization_id, email, full_name, role, onboarding_status, is_approved, is_active, can_approve_leave, can_assist_attendance, session_version'
+        )
+        .eq('id', userId)
+        .maybeSingle(),
+      admin
+        .from('employees')
+        .select('id, department_id, shift_id, departments(name)')
+        .eq('profile_id', userId)
+        .is('deleted_at', null)
+        .maybeSingle(),
+      admin
+        .from('admin_department_scopes')
+        .select('department_id')
+        .eq('profile_id', userId),
+    ]);
 
-  const { data: emp } = await admin
-    .from('employees')
-    .select('id, department_id, shift_id, departments(name)')
-    .eq('profile_id', userId)
-    .is('deleted_at', null)
-    .maybeSingle();
+    const { data: profile, error } = profileRes;
+    if (error || !profile) return null;
 
-  const { data: scopes } = await admin
-    .from('admin_department_scopes')
-    .select('department_id')
-    .eq('profile_id', userId);
+    const emp = empRes.data;
+    const scopes = scopesRes.data;
+    const deptJoin = emp?.departments as unknown as { name: string } | { name: string }[] | null;
+    const deptName = Array.isArray(deptJoin) ? deptJoin[0]?.name ?? null : deptJoin?.name ?? null;
 
-  const deptJoin = emp?.departments as unknown as { name: string } | { name: string }[] | null;
-  const deptName = Array.isArray(deptJoin) ? deptJoin[0]?.name ?? null : deptJoin?.name ?? null;
+    const hydrated: Omit<AuthSessionUser, 'jti'> = {
+      userId: profile.id,
+      employeeId: emp?.id ?? null,
+      organizationId: profile.organization_id,
+      email: profile.email,
+      fullName: profile.full_name,
+      role: profile.role as AppRole,
+      onboardingStatus: profile.onboarding_status,
+      isApproved: profile.is_approved,
+      isActive: profile.is_active,
+      departmentId: emp?.department_id ?? null,
+      departmentName: deptName,
+      shiftId: emp?.shift_id ?? null,
+      canApproveLeave: profile.can_approve_leave,
+      canAssistAttendance: profile.can_assist_attendance,
+      scopedDepartmentIds: (scopes ?? []).map((s) => s.department_id),
+      sessionVersion: profile.session_version,
+    };
 
-  const hydrated: Omit<AuthSessionUser, 'jti'> = {
-    userId: profile.id,
-    employeeId: emp?.id ?? null,
-    organizationId: profile.organization_id,
-    email: profile.email,
-    fullName: profile.full_name,
-    role: profile.role as AppRole,
-    onboardingStatus: profile.onboarding_status,
-    isApproved: profile.is_approved,
-    isActive: profile.is_active,
-    departmentId: emp?.department_id ?? null,
-    departmentName: deptName,
-    shiftId: emp?.shift_id ?? null,
-    canApproveLeave: profile.can_approve_leave,
-    canAssistAttendance: profile.can_assist_attendance,
-    scopedDepartmentIds: (scopes ?? []).map((s) => s.department_id),
-    sessionVersion: profile.session_version,
-  };
+    await setCachedRbacUser(userId, hydrated);
+    return hydrated;
+  })().finally(() => {
+    inflightRbacHydrations.delete(userId);
+  });
 
-  await setCachedRbacUser(userId, hydrated);
-  return hydrated;
+  inflightRbacHydrations.set(userId, promise);
+  return promise;
 }
 
 export async function buildJwtInputFromDb(userId: string): Promise<IssueJwtInput | null> {

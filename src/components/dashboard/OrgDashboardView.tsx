@@ -103,6 +103,7 @@ export function OrgDashboardView({ role }: { role: AppRole }) {
   };
 
   useEffect(() => {
+    void import('./DashboardCharts');
     const controller = new AbortController();
     loadDashboard(controller.signal);
     return () => controller.abort();

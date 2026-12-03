@@ -1,4 +1,4 @@
-import { NextResponse, type NextRequest } from 'next/server';
+import { after, NextResponse, type NextRequest } from 'next/server';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { getSupabaseAdminClient, getSupabaseDbClient } from '@/lib/supabase/admin';
 import { checkRateLimit } from '@/lib/rate-limit';
@@ -11,7 +11,7 @@ import {
   signRefreshJwt,
   type IssueJwtInput,
 } from '@/lib/jwt';
-import { buildJwtInputFromDb, getDestinationForUser, writeAuditLog } from '@/lib/rbac';
+import { buildJwtInputFromDb, getDestinationForUser } from '@/lib/rbac';
 import { serverEnv, isSupabaseConfigured, isSupabaseAdminConfigured } from '@/lib/env';
 import { isSecureRequest } from '@/lib/request-url';
 import {
@@ -68,23 +68,24 @@ async function resolveEmailFromIdentifier(identifier: string): Promise<{
 
   const admin = getSupabaseAdminClient();
 
-  const { data: byCode } = await admin
-    .from('employees')
-    .select('profiles:profiles!employees_profile_id_fkey!inner(email)')
-    .ilike('employee_code', trimmed)
-    .is('deleted_at', null)
-    .limit(2);
+  const [{ data: byCode }, { data: byName }] = await Promise.all([
+    admin
+      .from('employees')
+      .select('profiles:profiles!employees_profile_id_fkey!inner(email)')
+      .ilike('employee_code', trimmed)
+      .is('deleted_at', null)
+      .limit(2),
+    admin
+      .from('profiles')
+      .select('email')
+      .ilike('full_name', trimmed)
+      .limit(2),
+  ]);
 
   if (byCode && byCode.length === 1) {
     const prof = Array.isArray(byCode[0].profiles) ? byCode[0].profiles[0] : byCode[0].profiles;
     if (prof?.email) return { email: String(prof.email).toLowerCase() };
   }
-
-  const { data: byName } = await admin
-    .from('profiles')
-    .select('email')
-    .ilike('full_name', trimmed)
-    .limit(2);
 
   if (byName && byName.length > 1) {
     return { email: null, ambiguous: true };
@@ -210,16 +211,26 @@ export async function POST(request: NextRequest) {
         signRefreshJwt(jwtInput),
       ]);
 
-      await writeAuditLog({
-        organizationId: jwtInput.orgId,
-        actorId: jwtInput.userId === HARDCODED_SUPERADMIN_ID ? null : jwtInput.userId,
-        actorEmail: jwtInput.email,
-        actorRole: 'superadmin',
-        action: 'auth.superadmin_login_success',
-        entityType: 'auth',
-        newData: { redirectTo: '/superadmin/dashboard' },
-        ipAddress: ip,
-        userAgent,
+      const dbForLog = isSupabaseConfigured() ? await getSupabaseDbClient().catch(() => null) : null;
+      after(async () => {
+        if (!dbForLog) return;
+        const actorId = jwtInput.userId === HARDCODED_SUPERADMIN_ID ? null : jwtInput.userId;
+        await Promise.allSettled([
+          actorId
+            ? dbForLog.from('profiles').update({ last_login_at: new Date().toISOString() }).eq('id', actorId)
+            : Promise.resolve(),
+          dbForLog.from('audit_logs').insert({
+            organization_id: jwtInput.orgId,
+            actor_id: actorId,
+            actor_email: jwtInput.email,
+            actor_role: 'superadmin',
+            action: 'auth.superadmin_login_success',
+            entity_type: 'auth',
+            new_data: { redirectTo: '/superadmin/dashboard' },
+            ip_address: ip,
+            user_agent: userAgent,
+          }),
+        ]);
       });
 
       const response = NextResponse.json({
@@ -298,11 +309,6 @@ export async function POST(request: NextRequest) {
     }
 
     const db = await getSupabaseDbClient();
-    await db
-      .from('profiles')
-      .update({ last_login_at: new Date().toISOString() })
-      .eq('id', jwtInput.userId);
-
     const [{ token: accessToken }, { token: refreshToken }] = await Promise.all([
       signAccessJwt(jwtInput),
       signRefreshJwt(jwtInput),
@@ -316,16 +322,24 @@ export async function POST(request: NextRequest) {
       departmentId: jwtInput.deptId,
     });
 
-    await writeAuditLog({
-      organizationId: jwtInput.orgId,
-      actorId: jwtInput.userId,
-      actorEmail: jwtInput.email,
-      actorRole: jwtInput.role,
-      action: 'auth.login_success',
-      entityType: 'auth',
-      newData: { redirectTo, role: jwtInput.role },
-      ipAddress: ip,
-      userAgent,
+    after(async () => {
+      await Promise.allSettled([
+        db
+          .from('profiles')
+          .update({ last_login_at: new Date().toISOString() })
+          .eq('id', jwtInput.userId),
+        db.from('audit_logs').insert({
+          organization_id: jwtInput.orgId,
+          actor_id: jwtInput.userId,
+          actor_email: jwtInput.email,
+          actor_role: jwtInput.role,
+          action: 'auth.login_success',
+          entity_type: 'auth',
+          new_data: { redirectTo, role: jwtInput.role },
+          ip_address: ip,
+          user_agent: userAgent,
+        }),
+      ]);
     });
 
     const response = NextResponse.json({

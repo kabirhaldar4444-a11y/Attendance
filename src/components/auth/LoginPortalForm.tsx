@@ -70,9 +70,7 @@ export function LoginPortalForm() {
         type: 'success',
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 550));
       router.push(data.redirectTo || '/');
-      router.refresh();
     } catch {
       setAuthOutcome('error');
       setServerError('Network error. Please try again.');

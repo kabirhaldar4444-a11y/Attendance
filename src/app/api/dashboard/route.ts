@@ -71,63 +71,77 @@ export async function GET() {
     return NextResponse.json({ ...cached, supabaseConfigured: true, cacheHit: true, redis: redisHealth });
   }
 
-  const [{ data: holidayRec }, { data: settingsRec }] = await Promise.all([
-    admin
-      .from('holidays')
-      .select('name, is_optional')
-      .eq('organization_id', session.organizationId)
-      .eq('holiday_date', todayStr)
-      .maybeSingle(),
-    admin
-      .from('company_settings')
-      .select('max_break_minutes, weekly_offs')
-      .eq('organization_id', session.organizationId)
-      .maybeSingle(),
-  ]);
+  const holidayPromise = admin
+    .from('holidays')
+    .select('name, is_optional')
+    .eq('organization_id', session.organizationId)
+    .eq('holiday_date', todayStr)
+    .maybeSingle();
 
-  const weeklyOffs: number[] = settingsRec?.weekly_offs ?? [0];
-  const isWeeklyOff = isSunday || weeklyOffs.includes(new Date().getDay());
-  const todayHoliday = holidayRec
-    ? { isHoliday: true, isSunday, name: holidayRec.name as string }
-    : isWeeklyOff
-    ? { isHoliday: true, isSunday: true, name: 'Sunday Weekly Holiday' }
-    : { isHoliday: false, isSunday: false, name: null };
+  const settingsPromise = admin
+    .from('company_settings')
+    .select('max_break_minutes, weekly_offs')
+    .eq('organization_id', session.organizationId)
+    .maybeSingle();
 
-  const maxBreakMinutes: number = settingsRec?.max_break_minutes ?? 60;
+  const resolveHolidayAndSettings = (
+    holidayRec: { name: string; is_optional?: boolean } | null,
+    settingsRec: { max_break_minutes?: number; weekly_offs?: number[] } | null
+  ) => {
+    const weeklyOffs: number[] = settingsRec?.weekly_offs ?? [0];
+    const isWeeklyOff = isSunday || weeklyOffs.includes(new Date().getDay());
+    const todayHoliday = holidayRec
+      ? { isHoliday: true, isSunday, name: holidayRec.name as string }
+      : isWeeklyOff
+      ? { isHoliday: true, isSunday: true, name: 'Sunday Weekly Holiday' }
+      : { isHoliday: false, isSunday: false, name: null };
+    const maxBreakMinutes: number = settingsRec?.max_break_minutes ?? 60;
+    return { todayHoliday, maxBreakMinutes };
+  };
 
   if (session.role === 'employee') {
-    const [{ data: todayRec }, { data: todayBreaks }, { data: recentRecs }, { data: balances }, { data: pendingLeaves }] =
-      await Promise.all([
-        admin
-          .from('attendance')
-          .select('*, approver:profiles!attendance_approved_by_fkey(full_name)')
-          .eq('employee_id', session.employeeId ?? '')
-          .eq('work_date', todayStr)
-          .maybeSingle(),
-        admin
-          .from('attendance_breaks')
-          .select('*')
-          .eq('employee_id', session.employeeId ?? '')
-          .eq('work_date', todayStr)
-          .order('break_start_at', { ascending: false }),
-        admin
-          .from('attendance')
-          .select('*')
-          .eq('employee_id', session.employeeId ?? '')
-          .order('work_date', { ascending: false })
-          .limit(30),
-        admin
-          .from('leave_balances')
-          .select('*, leave_types(name, code)')
-          .eq('employee_id', session.employeeId ?? '')
-          .eq('year', new Date().getFullYear()),
-        admin
-          .from('leave_applications')
-          .select('*, leave_types(name)')
-          .eq('employee_id', session.employeeId ?? '')
-          .eq('status', 'pending'),
-      ]);
+    const [
+      { data: holidayRec },
+      { data: settingsRec },
+      { data: todayRec },
+      { data: todayBreaks },
+      { data: recentRecs },
+      { data: balances },
+      { data: pendingLeaves },
+    ] = await Promise.all([
+      holidayPromise,
+      settingsPromise,
+      admin
+        .from('attendance')
+        .select('*, approver:profiles!attendance_approved_by_fkey(full_name)')
+        .eq('employee_id', session.employeeId ?? '')
+        .eq('work_date', todayStr)
+        .maybeSingle(),
+      admin
+        .from('attendance_breaks')
+        .select('*')
+        .eq('employee_id', session.employeeId ?? '')
+        .eq('work_date', todayStr)
+        .order('break_start_at', { ascending: false }),
+      admin
+        .from('attendance')
+        .select('*')
+        .eq('employee_id', session.employeeId ?? '')
+        .order('work_date', { ascending: false })
+        .limit(30),
+      admin
+        .from('leave_balances')
+        .select('*, leave_types(name, code)')
+        .eq('employee_id', session.employeeId ?? '')
+        .eq('year', new Date().getFullYear()),
+      admin
+        .from('leave_applications')
+        .select('*, leave_types(name)')
+        .eq('employee_id', session.employeeId ?? '')
+        .eq('status', 'pending'),
+    ]);
 
+    const { todayHoliday, maxBreakMinutes } = resolveHolidayAndSettings(holidayRec, settingsRec);
     const recs = recentRecs ?? [];
     const presentDays = recs.filter((r) => ['present', 'late', 'half_day'].includes(r.status)).length;
     const monthlyPct = recs.length > 0 ? Math.round((presentDays / recs.length) * 100) : 0;
@@ -187,28 +201,40 @@ export async function GET() {
     leaveQuery = leaveQuery.in('department_id', deptScopeIds);
   }
 
-  const [{ data: employees }, { data: departments }, { data: attendanceRows }, { data: pendingLeaves }, { data: todayBreaks }, { count: pendingCount }] =
-    await Promise.all([
-      empQuery,
-      admin
-        .from('departments')
-        .select('id, name, code')
-        .eq('organization_id', session.organizationId)
-        .is('deleted_at', null),
-      attQuery,
-      leaveQuery,
-      admin
-        .from('attendance_breaks')
-        .select('employee_id, break_type, break_start_at, break_end_at, duration_minutes, notes')
-        .eq('organization_id', session.organizationId)
-        .eq('work_date', todayStr)
-        .order('break_start_at', { ascending: false }),
-      admin
-        .from('profiles')
-        .select('id', { count: 'exact', head: true })
-        .eq('organization_id', session.organizationId)
-        .eq('onboarding_status', 'pending_assignment'),
-    ]);
+  const [
+    { data: holidayRec },
+    { data: settingsRec },
+    { data: employees },
+    { data: departments },
+    { data: attendanceRows },
+    { data: pendingLeaves },
+    { data: todayBreaks },
+    { count: pendingCount },
+  ] = await Promise.all([
+    holidayPromise,
+    settingsPromise,
+    empQuery,
+    admin
+      .from('departments')
+      .select('id, name, code')
+      .eq('organization_id', session.organizationId)
+      .is('deleted_at', null),
+    attQuery,
+    leaveQuery,
+    admin
+      .from('attendance_breaks')
+      .select('employee_id, break_type, break_start_at, break_end_at, duration_minutes, notes')
+      .eq('organization_id', session.organizationId)
+      .eq('work_date', todayStr)
+      .order('break_start_at', { ascending: false }),
+    admin
+      .from('profiles')
+      .select('id', { count: 'exact', head: true })
+      .eq('organization_id', session.organizationId)
+      .eq('onboarding_status', 'pending_assignment'),
+  ]);
+
+  const { todayHoliday } = resolveHolidayAndSettings(holidayRec, settingsRec);
 
   const empNameMap = new Map<string, string>();
   const empCodeMap = new Map<string, string>();

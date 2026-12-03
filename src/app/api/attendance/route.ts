@@ -4,7 +4,7 @@ import { requireApiSession, canAccessDepartment } from '@/lib/rbac';
 import { getSupabaseDbClient } from '@/lib/supabase/admin';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { superadminEditAttendanceSchema } from '@/lib/validation';
-import { invalidateOrgCaches, invalidateUserRbacCache } from '@/lib/redis';
+import { cacheGet, cacheSet, invalidateOrgCaches, invalidateUserRbacCache } from '@/lib/redis';
 import { isSupabaseConfigured } from '@/lib/env';
 
 export async function GET(request: NextRequest) {
@@ -51,6 +51,16 @@ export async function GET(request: NextRequest) {
   }
 
   const todayStr = format(now, 'yyyy-MM-dd');
+  const scopeSig =
+    session.role === 'superadmin'
+      ? 'all'
+      : `${session.role}:${session.employeeId || ''}:${session.departmentId || ''}:${session.scopedDepartmentIds.join(',')}`;
+  const cacheKey = `att:org:${session.organizationId}:${scopeSig}:${startDate}:${endDate}:${deptParam || ''}:${employeeParam || ''}:${statusParam || ''}:${search}:${page}:${pageSize}`;
+  const cached = await cacheGet<Record<string, unknown>>(cacheKey);
+  if (cached) {
+    return NextResponse.json({ ...cached, cacheHit: true });
+  }
+
   const admin = await getSupabaseDbClient();
   let query = admin
     .from('attendance')
@@ -187,7 +197,7 @@ export async function GET(request: NextRequest) {
   const safePage = Math.min(page, totalPages);
   const attendance = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
 
-  return NextResponse.json({
+  const payload = {
     attendance,
     startDate,
     endDate,
@@ -195,7 +205,9 @@ export async function GET(request: NextRequest) {
     page: safePage,
     pageSize,
     totalPages,
-  });
+  };
+  await cacheSet(cacheKey, payload, 15);
+  return NextResponse.json(payload);
 }
 
 export async function POST(request: NextRequest) {

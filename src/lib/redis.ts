@@ -205,18 +205,26 @@ export async function getCachedRbacUser(userId: string): Promise<Omit<AuthSessio
 }
 
 export async function setCachedRbacUser(userId: string, user: Omit<AuthSessionUser, 'jti'>): Promise<void> {
-  await cacheSet(`rbac:user:${userId}`, user, 90);
+  await cacheSet(`rbac:user:${userId}`, user, 180);
 }
 
 export async function invalidateUserRbacCache(userId: string): Promise<void> {
-  await cacheDel(`rbac:user:${userId}`);
-  await cacheInvalidatePrefix(`dash:emp:${userId}`);
+  await Promise.all([
+    cacheDel(`rbac:user:${userId}`, `notif:user:${userId}`),
+    cacheInvalidatePrefix(`dash:emp:${userId}`),
+  ]);
 }
 
 export async function invalidateOrgCaches(organizationId: string): Promise<void> {
-  await cacheInvalidatePrefix(`dash:org:${organizationId}`);
-  await cacheInvalidatePrefix(`dept:org:${organizationId}`);
-  await cacheInvalidatePrefix(`settings:org:${organizationId}`);
+  await Promise.all([
+    cacheInvalidatePrefix(`dash:org:${organizationId}`),
+    cacheInvalidatePrefix(`dept:org:${organizationId}`),
+    cacheInvalidatePrefix(`settings:org:${organizationId}`),
+    cacheInvalidatePrefix(`emp:org:${organizationId}`),
+    cacheInvalidatePrefix(`att:org:${organizationId}`),
+    cacheInvalidatePrefix(`rep:org:${organizationId}`),
+    cacheInvalidatePrefix(`leave:org:${organizationId}`),
+  ]);
 }
 
 export async function getRedisHealth(): Promise<{

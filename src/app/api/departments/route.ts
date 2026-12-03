@@ -22,22 +22,23 @@ export async function GET() {
   let departments = cached;
 
   if (!departments) {
-    const { data, error } = await admin
-      .from('departments')
-      .select('*, head:profiles!fk_departments_head(id, full_name, email)')
-      .eq('organization_id', session.organizationId)
-      .is('deleted_at', null)
-      .order('name', { ascending: true });
+    const [{ data, error }, { data: empCounts }] = await Promise.all([
+      admin
+        .from('departments')
+        .select('*, head:profiles!fk_departments_head(id, full_name, email)')
+        .eq('organization_id', session.organizationId)
+        .is('deleted_at', null)
+        .order('name', { ascending: true }),
+      admin
+        .from('employees')
+        .select('department_id')
+        .eq('organization_id', session.organizationId)
+        .is('deleted_at', null),
+    ]);
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
-
-    const { data: empCounts } = await admin
-      .from('employees')
-      .select('department_id')
-      .eq('organization_id', session.organizationId)
-      .is('deleted_at', null);
 
     const countMap = new Map<string, number>();
     for (const row of empCounts ?? []) {

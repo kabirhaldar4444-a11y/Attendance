@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireApiSession } from '@/lib/rbac';
 import { getSupabaseDbClient } from '@/lib/supabase/admin';
+import { cacheDel, cacheGet, cacheSet } from '@/lib/redis';
 import { isSupabaseConfigured } from '@/lib/env';
 
 export async function GET() {
@@ -12,6 +13,12 @@ export async function GET() {
     return NextResponse.json({ notifications: [] });
   }
   const { session } = auth;
+  const cacheKey = `notif:user:${session.userId}`;
+  const cached = await cacheGet<unknown[]>(cacheKey);
+  if (cached) {
+    return NextResponse.json({ notifications: cached });
+  }
+
   const admin = await getSupabaseDbClient();
   const { data } = await admin
     .from('notifications')
@@ -20,7 +27,9 @@ export async function GET() {
     .order('created_at', { ascending: false })
     .limit(20);
 
-  return NextResponse.json({ notifications: data ?? [] });
+  const notifications = data ?? [];
+  await cacheSet(cacheKey, notifications, 15);
+  return NextResponse.json({ notifications });
 }
 
 export async function PATCH() {
@@ -39,6 +48,7 @@ export async function PATCH() {
     .eq('user_id', session.userId)
     .eq('is_read', false);
 
+  await cacheDel(`notif:user:${session.userId}`);
   return NextResponse.json({ ok: true });
 }
 

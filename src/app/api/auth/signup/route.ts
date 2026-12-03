@@ -10,6 +10,7 @@ import {
   signRefreshJwt,
 } from '@/lib/jwt';
 import { buildJwtInputFromDb } from '@/lib/rbac';
+import { invalidateOrgCaches } from '@/lib/redis';
 import { serverEnv, isSupabaseConfigured } from '@/lib/env';
 import { getAppOrigin, isSecureRequest } from '@/lib/request-url';
 
@@ -94,6 +95,7 @@ export async function POST(request: NextRequest) {
     const [{ token: accessToken }, { token: refreshToken }] = await Promise.all([
       signAccessJwt(jwtInput),
       signRefreshJwt(jwtInput),
+      invalidateOrgCaches(jwtInput.orgId),
     ]);
 
     const response = NextResponse.json({

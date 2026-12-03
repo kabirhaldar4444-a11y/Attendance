@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { format, subDays } from 'date-fns';
 import { requireApiSession, canAccessDepartment } from '@/lib/rbac';
 import { getSupabaseDbClient } from '@/lib/supabase/admin';
+import { cacheGet, cacheSet } from '@/lib/redis';
 import { isSupabaseConfigured } from '@/lib/env';
 
 export async function GET(request: NextRequest) {
@@ -33,6 +34,16 @@ export async function GET(request: NextRequest) {
   const pageSize = Math.min(100, Math.max(1, Number(searchParams.get('pageSize') || '25')));
 
   const todayStr = format(new Date(), 'yyyy-MM-dd');
+  const scopeSig =
+    session.role === 'superadmin'
+      ? 'all'
+      : `${session.role}:${session.departmentId || ''}:${session.scopedDepartmentIds.join(',')}`;
+  const cacheKey = `rep:org:${session.organizationId}:${scopeSig}:${reportType}:${startDate}:${endDate}:${departmentId}:${employeeId}:${search}:${fetchAll}:${page}:${pageSize}`;
+  const cached = await cacheGet<Record<string, unknown>>(cacheKey);
+  if (cached) {
+    return NextResponse.json({ ...cached, cacheHit: true });
+  }
+
   const includeAbsentTargetDate =
     startDate === endDate
       ? startDate
@@ -76,9 +87,19 @@ export async function GET(request: NextRequest) {
   const shouldSynthesizeAbsent =
     Boolean(includeAbsentTargetDate) && ['daily', 'weekly', 'monthly', 'absent'].includes(reportType);
 
-  const [{ data: records, error }, empRes] = await Promise.all([
+  const [{ data: records, error }, empRes, leaveRes] = await Promise.all([
     attQuery,
     shouldSynthesizeAbsent ? empQuery : Promise.resolve({ data: [], error: null }),
+    reportType === 'leave'
+      ? admin
+          .from('leave_applications')
+          .select(
+            `*, leave_types(name, code), departments(name), employees!inner(employee_code, profiles:profiles!employees_profile_id_fkey!inner(full_name, email))`
+          )
+          .eq('organization_id', session.organizationId)
+          .gte('start_date', startDate)
+          .lte('end_date', endDate)
+      : Promise.resolve({ data: [] }),
   ]);
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 400 });
@@ -158,20 +179,12 @@ export async function GET(request: NextRequest) {
     ? scoped
     : scoped.slice((safePage - 1) * pageSize, safePage * pageSize);
 
-  let leaves: unknown[] = [];
-  if (reportType === 'leave') {
-    const { data: leaveRows } = await admin
-      .from('leave_applications')
-      .select(
-        `*, leave_types(name, code), departments(name), employees!inner(employee_code, profiles:profiles!employees_profile_id_fkey!inner(full_name, email))`
-      )
-      .eq('organization_id', session.organizationId)
-      .gte('start_date', startDate)
-      .lte('end_date', endDate);
-    leaves = (leaveRows ?? []).filter((l) => canAccessDepartment(session, l.department_id));
-  }
+  const leaves: unknown[] =
+    reportType === 'leave'
+      ? (leaveRes.data ?? []).filter((l) => canAccessDepartment(session, l.department_id))
+      : [];
 
-  return NextResponse.json({
+  const payload = {
     reportType,
     startDate,
     endDate,
@@ -181,6 +194,8 @@ export async function GET(request: NextRequest) {
     page: safePage,
     pageSize,
     totalPages,
-  });
+  };
+  await cacheSet(cacheKey, payload, 20);
+  return NextResponse.json(payload);
 }
 
